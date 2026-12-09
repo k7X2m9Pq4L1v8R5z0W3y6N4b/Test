@@ -1,0 +1,1417 @@
+# Один файл: создаёт весь проект Android-приложения «OCR Оверлей» и собирает APK.
+# Положите его в репозиторий как .github/workflows/build.yml,
+# затем Actions -> Build APK -> Run workflow.
+name: Build APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Create project files
+        run: |
+          cat > settings.gradle.kts <<'__OCR_PROJECT_EOF__'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+                  maven("https://jitpack.io")
+              }
+          }
+
+          rootProject.name = "OcrOverlay"
+          include(":app")
+          __OCR_PROJECT_EOF__
+          cat > build.gradle.kts <<'__OCR_PROJECT_EOF__'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          __OCR_PROJECT_EOF__
+          cat > gradle.properties <<'__OCR_PROJECT_EOF__'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          __OCR_PROJECT_EOF__
+          mkdir -p app
+          cat > app/build.gradle.kts <<'__OCR_PROJECT_EOF__'
+          import java.net.URL
+
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.ocroverlay"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.ocroverlay"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 3
+                  versionName = "1.2"
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.activity:activity-ktx:1.9.1")
+              // Tesseract OCR для Android (подключается через JitPack, см. settings.gradle.kts)
+              implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
+          }
+
+          // Языковые данные Tesseract (русский + английский) скачиваются при сборке,
+          // если их ещё нет в app/src/main/assets/tessdata.
+          val tessdataDir = file("src/main/assets/tessdata")
+
+          val downloadTessdata by tasks.registering {
+              outputs.dir(tessdataDir)
+              doLast {
+                  tessdataDir.mkdirs()
+                  listOf("eng", "rus").forEach { lang ->
+                      val target = File(tessdataDir, "$lang.traineddata")
+                      if (!target.exists() || target.length() == 0L) {
+                          val url = URL(
+                              "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/$lang.traineddata"
+                          )
+                          logger.lifecycle("Downloading $lang.traineddata ...")
+                          url.openStream().use { input ->
+                              target.outputStream().use { output -> input.copyTo(output) }
+                          }
+                      }
+                  }
+              }
+          }
+
+          tasks.matching { it.name == "preBuild" }.configureEach {
+              dependsOn(downloadTessdata)
+          }
+          __OCR_PROJECT_EOF__
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'__OCR_PROJECT_EOF__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:allowBackup="false"
+                  android:icon="@drawable/ic_launcher"
+                  android:label="OCR Оверлей"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".OverlayService"
+                      android:exported="false"
+                      android:foregroundServiceType="mediaProjection" />
+              </application>
+          </manifest>
+          __OCR_PROJECT_EOF__
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_launcher.xml <<'__OCR_PROJECT_EOF__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="96dp"
+              android:height="96dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#1E88E5"
+                  android:pathData="M12,1a11,11 0,1 0,0 22a11,11 0,1 0,0 -22z" />
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M6.5,6.5h3.5v1.5h-2v2h-1.5z M17.5,6.5h-3.5v1.5h2v2h1.5z M6.5,17.5h3.5v-1.5h-2v-2h-1.5z M17.5,17.5h-3.5v-1.5h2v-2h1.5z M8,11.25h8v1.5h-8z" />
+          </vector>
+          __OCR_PROJECT_EOF__
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_stat.xml <<'__OCR_PROJECT_EOF__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M4,4h6v2.5h-3.5v3.5h-2.5z M20,4h-6v2.5h3.5v3.5h2.5z M4,20h6v-2.5h-3.5v-3.5h-2.5z M20,20h-6v-2.5h3.5v-3.5h2.5z M7,10.75h10v2.5h-10z" />
+          </vector>
+          __OCR_PROJECT_EOF__
+          mkdir -p app/src/main/java/com/example/ocroverlay
+          cat > app/src/main/java/com/example/ocroverlay/MainActivity.kt <<'__OCR_PROJECT_EOF__'
+          package com.example.ocroverlay
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.media.projection.MediaProjectionManager
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.view.ViewGroup
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.activity.ComponentActivity
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.core.content.ContextCompat
+
+          class MainActivity : ComponentActivity() {
+
+              private val projectionLauncher =
+                  registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+                      val data = result.data
+                      if (result.resultCode == Activity.RESULT_OK && data != null) {
+                          val intent = Intent(this, OverlayService::class.java)
+                              .setAction(OverlayService.ACTION_START)
+                              .putExtra(OverlayService.EXTRA_RESULT_CODE, result.resultCode)
+                              .putExtra(OverlayService.EXTRA_RESULT_DATA, data)
+                          ContextCompat.startForegroundService(this, intent)
+                          finish()
+                      } else {
+                          Toast.makeText(this, "Доступ к записи экрана не выдан", Toast.LENGTH_LONG).show()
+                      }
+                  }
+
+              private val notificationLauncher =
+                  registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+                      // Если уведомления запретили, сервис всё равно работает — просто без значка в шторке.
+                      requestProjection()
+                  }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  val pad = dp(24)
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(pad, pad * 2, pad, pad)
+                  }
+
+                  root.addView(TextView(this).apply {
+                      text = "OCR поверх приложений"
+                      textSize = 24f
+                  })
+                  root.addView(TextView(this).apply {
+                      text = "Запускает плавающую кнопку «OCR». Нажмите на неё в любом приложении, " +
+                          "выделите область экрана — текст (русский и английский) будет распознан " +
+                          "и скопирован в буфер обмена.\n\n" +
+                          "В системном окне записи экрана выберите «Весь экран» (если есть выбор)."
+                      textSize = 16f
+                      setPadding(0, pad, 0, pad)
+                  })
+                  root.addView(Button(this).apply {
+                      text = "Запустить"
+                      setOnClickListener { onStartClicked() }
+                  }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                  root.addView(Button(this).apply {
+                      text = "Остановить"
+                      setOnClickListener {
+                          stopService(Intent(this@MainActivity, OverlayService::class.java))
+                      }
+                  }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+                  setContentView(root)
+              }
+
+              private fun onStartClicked() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      Toast.makeText(
+                          this,
+                          "Разрешите показ поверх других окон и нажмите «Запустить» снова",
+                          Toast.LENGTH_LONG
+                      ).show()
+                      startActivity(
+                          Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                      )
+                      return
+                  }
+                  if (Build.VERSION.SDK_INT >= 33 &&
+                      ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                      != PackageManager.PERMISSION_GRANTED
+                  ) {
+                      notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                      return
+                  }
+                  requestProjection()
+              }
+
+              private fun requestProjection() {
+                  val manager = getSystemService(MediaProjectionManager::class.java)
+                  projectionLauncher.launch(manager.createScreenCaptureIntent())
+              }
+
+              private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+          }
+          __OCR_PROJECT_EOF__
+          mkdir -p app/src/main/java/com/example/ocroverlay
+          cat > app/src/main/java/com/example/ocroverlay/Views.kt <<'__OCR_PROJECT_EOF__'
+          package com.example.ocroverlay
+
+          import android.content.Context
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.Rect
+          import android.graphics.RectF
+          import android.graphics.Typeface
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.Button
+          import android.widget.FrameLayout
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import kotlin.math.max
+          import kotlin.math.min
+
+          internal fun Context.dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+          /** Плавающая круглая кнопка «OCR». */
+          class BubbleView(context: Context) : View(context) {
+
+              private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE61E88E5.toInt() }
+              private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = Color.WHITE
+                  textAlign = Paint.Align.CENTER
+                  typeface = Typeface.DEFAULT_BOLD
+                  textSize = context.dp(14).toFloat()
+              }
+
+              override fun onDraw(canvas: Canvas) {
+                  val cx = width / 2f
+                  val cy = height / 2f
+                  canvas.drawCircle(cx, cy, min(cx, cy), fill)
+                  canvas.drawText("OCR", cx, cy - (label.descent() + label.ascent()) / 2f, label)
+              }
+          }
+
+          /** ScrollView, которая не вырастает выше заданной высоты. */
+          class MaxHeightScrollView(context: Context, private val maxHeight: Int) : ScrollView(context) {
+              override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                  super.onMeasure(
+                      widthMeasureSpec,
+                      MeasureSpec.makeMeasureSpec(maxHeight, MeasureSpec.AT_MOST)
+                  )
+              }
+          }
+
+          /**
+           * Полноэкранный слой: показывает снимок экрана, пользователь рисует рамку.
+           * onResult получает вырезанную область, весь снимок или null (отмена).
+           */
+          class SelectionView(
+              context: Context,
+              private val screenshot: Bitmap,
+              private val onResult: (Bitmap?) -> Unit
+          ) : FrameLayout(context) {
+
+              private var sel: RectF? = null
+              private var x0 = 0f
+              private var y0 = 0f
+
+              private val dimPaint = Paint().apply { color = 0xAA000000.toInt() }
+              private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = 0xFF42A5F5.toInt()
+                  style = Paint.Style.STROKE
+                  strokeWidth = context.dp(2).toFloat()
+              }
+
+              private val dragView = object : View(context) {
+                  override fun onDraw(canvas: Canvas) {
+                      val w = width.toFloat()
+                      val h = height.toFloat()
+                      canvas.drawBitmap(screenshot, null, Rect(0, 0, width, height), null)
+                      val r = sel
+                      if (r == null) {
+                          canvas.drawRect(0f, 0f, w, h, dimPaint)
+                      } else {
+                          canvas.drawRect(0f, 0f, w, r.top, dimPaint)
+                          canvas.drawRect(0f, r.bottom, w, h, dimPaint)
+                          canvas.drawRect(0f, r.top, r.left, r.bottom, dimPaint)
+                          canvas.drawRect(r.right, r.top, w, r.bottom, dimPaint)
+                          canvas.drawRect(r, borderPaint)
+                      }
+                  }
+
+                  override fun onTouchEvent(e: MotionEvent): Boolean {
+                      when (e.actionMasked) {
+                          MotionEvent.ACTION_DOWN -> {
+                              x0 = e.x
+                              y0 = e.y
+                              sel = RectF(e.x, e.y, e.x, e.y)
+                          }
+                          MotionEvent.ACTION_MOVE -> {
+                              sel = RectF(min(x0, e.x), min(y0, e.y), max(x0, e.x), max(y0, e.y))
+                          }
+                          MotionEvent.ACTION_UP -> {
+                              val r = sel
+                              if (r != null && r.width() > context.dp(24) && r.height() > context.dp(16)) {
+                                  finishSelection(r)
+                                  return true
+                              }
+                              sel = null
+                          }
+                          MotionEvent.ACTION_CANCEL -> {
+                              sel = null
+                          }
+                      }
+                      invalidate()
+                      return true
+                  }
+              }
+
+              init {
+                  addView(
+                      dragView,
+                      FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                  )
+
+                  val hint = TextView(context).apply {
+                      text = "Выделите область с текстом"
+                      setTextColor(Color.WHITE)
+                      textSize = 16f
+                      gravity = Gravity.CENTER
+                      setShadowLayer(8f, 0f, 0f, Color.BLACK)
+                  }
+                  val cancel = Button(context).apply {
+                      text = "Отмена"
+                      isAllCaps = false
+                      setOnClickListener { onResult(null) }
+                  }
+                  val whole = Button(context).apply {
+                      text = "Весь экран"
+                      isAllCaps = false
+                      setOnClickListener { onResult(screenshot) }
+                  }
+                  val buttons = LinearLayout(context).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      addView(cancel)
+                      addView(whole)
+                  }
+                  val bar = LinearLayout(context).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER_HORIZONTAL
+                      addView(hint)
+                      addView(buttons)
+                  }
+                  addView(
+                      bar,
+                      FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT,
+                          ViewGroup.LayoutParams.WRAP_CONTENT,
+                          Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                      ).apply { topMargin = context.dp(56) }
+                  )
+              }
+
+              private fun finishSelection(r: RectF) {
+                  val sx = screenshot.width.toFloat() / max(1, width)
+                  val sy = screenshot.height.toFloat() / max(1, height)
+                  val x = (r.left * sx).toInt().coerceIn(0, screenshot.width - 1)
+                  val y = (r.top * sy).toInt().coerceIn(0, screenshot.height - 1)
+                  val w = (r.width() * sx).toInt().coerceIn(1, screenshot.width - x)
+                  val h = (r.height() * sy).toInt().coerceIn(1, screenshot.height - y)
+                  onResult(Bitmap.createBitmap(screenshot, x, y, w, h))
+              }
+          }
+          __OCR_PROJECT_EOF__
+          mkdir -p app/src/main/java/com/example/ocroverlay
+          cat > app/src/main/java/com/example/ocroverlay/OcrEngine.kt <<'__OCR_PROJECT_EOF__'
+          package com.example.ocroverlay
+
+          import android.content.Context
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.ColorMatrix
+          import android.graphics.ColorMatrixColorFilter
+          import android.graphics.Paint
+          import android.graphics.Rect
+          import android.os.Handler
+          import android.os.Looper
+          import com.googlecode.tesseract.android.TessBaseAPI
+          import java.io.File
+          import java.util.concurrent.Executors
+          import kotlin.math.abs
+          import kotlin.math.max
+          import kotlin.math.min
+
+          /** Распознавание текста (русский + английский) через Tesseract, полностью офлайн. */
+          class OcrEngine(private val context: Context) {
+
+              private val executor = Executors.newSingleThreadExecutor()
+              private val main = Handler(Looper.getMainLooper())
+
+              // Используется только из потока executor.
+              private var tess: TessBaseAPI? = null
+
+              private class OcrPass(val text: String, val confidence: Int)
+
+              /** callback вызывается в главном потоке: (текст, null) или (null, сообщение об ошибке). */
+              fun recognize(source: Bitmap, callback: (String?, String?) -> Unit) {
+                  executor.execute {
+                      var text: String? = null
+                      var error: String? = null
+                      try {
+                          val api = tess ?: createApi().also { tess = it }
+                          text = recognizeBest(api, source)
+                      } catch (e: Throwable) {
+                          error = e.message ?: e.javaClass.simpleName
+                      }
+                      main.post { callback(text, error) }
+                  }
+              }
+
+              fun shutdown() {
+                  executor.execute {
+                      tess?.recycle()
+                      tess = null
+                  }
+                  executor.shutdown()
+              }
+
+              private fun createApi(): TessBaseAPI {
+                  val dataDir = File(context.filesDir, "tesseract")
+                  val tessdata = File(dataDir, "tessdata").apply { mkdirs() }
+                  for (lang in LANGS) {
+                      val target = File(tessdata, "$lang.traineddata")
+                      if (!target.exists() || target.length() == 0L) {
+                          val tmp = File(tessdata, "$lang.tmp")
+                          context.assets.open("tessdata/$lang.traineddata").use { input ->
+                              tmp.outputStream().use { output -> input.copyTo(output) }
+                          }
+                          tmp.renameTo(target)
+                      }
+                  }
+                  val api = TessBaseAPI()
+                  if (!api.init(dataDir.absolutePath, LANGS.joinToString("+"))) {
+                      api.recycle()
+                      error("Не удалось загрузить языковые данные")
+                  }
+                  return api
+              }
+
+              // ---------------------------------------------------------------- распознавание
+
+              private fun runPass(api: TessBaseAPI, bitmap: Bitmap, psm: Int): OcrPass {
+                  api.setPageSegMode(psm)
+                  api.setImage(bitmap)
+                  val text = api.getUTF8Text() ?: ""
+                  val confidence = api.meanConfidence()
+                  api.clear()
+                  return OcrPass(text.trim(), confidence)
+              }
+
+              /**
+               * Быстрый каскад:
+               * 1) один проход по исходному изображению;
+               * 2) если уверенность низкая — удаление цветной линии и один повтор;
+               * 3) только если оба результата слабые — одна альтернативная сегментация.
+               *
+               * Так обычный текст обычно распознаётся за один проход, а зачёркнутый —
+               * за два или три вместо десятков повторных запусков.
+               */
+              private fun recognizeBest(api: TessBaseAPI, source: Bitmap): String {
+                  val wide = source.width >= source.height * 2
+                  val firstPsm = if (wide) PSM_SINGLE_LINE else PSM_AUTO
+                  val fallbackPsm = if (wide) PSM_SINGLE_BLOCK else PSM_SPARSE
+
+                  val original = preprocess(source)
+                  var best = runPass(api, original, firstPsm)
+                  var bestScore = score(best)
+                  original.recycle()
+
+                  // Высокая уверенность — не тратим время на дополнительные фильтры.
+                  if (best.confidence >= FAST_ACCEPT_CONFIDENCE &&
+                      best.text.count { it.isLetterOrDigit() } >= 2
+                  ) {
+                      return best.text
+                  }
+
+                  // Сначала пробуем удалить цветные помехи: это дешёвая и относительно
+                  // безопасная операция, потому что цвет часто отличает штрих от букв.
+                  val coloredClean = removeOverlay(source)
+                  if (coloredClean != null) {
+                      val prepared = preprocess(coloredClean)
+                      val pass = runPass(api, prepared, firstPsm)
+                      if (score(pass) > bestScore) {
+                          best = pass
+                          bestScore = score(pass)
+                      }
+                      prepared.recycle()
+                      coloredClean.recycle()
+                  }
+
+                  // Для длинных монохромных зачёркиваний запускаем отдельный фильтр.
+                  // Он намеренно ищет только протяжённые прямые линии, чтобы не стирать
+                  // обычные штрихи букв и мелкие детали рисунков.
+                  if (best.confidence < SECOND_PASS_ACCEPT_CONFIDENCE ||
+                      best.text.count { it.isLetterOrDigit() } < 2
+                  ) {
+                      val lineClean = removeStraightLines(source)
+                      if (lineClean != null) {
+                          val prepared = preprocess(lineClean)
+                          val pass = runPass(api, prepared, fallbackPsm)
+                          if (score(pass) > bestScore) {
+                              best = pass
+                              bestScore = score(pass)
+                          }
+                          prepared.recycle()
+                          lineClean.recycle()
+                      }
+                  }
+
+                  return best.text
+              }
+
+              private fun score(pass: OcrPass): Float {
+                  val useful = pass.text.count { it.isLetterOrDigit() }
+                  val noise = pass.text.count { it == '\uFFFD' || it == '�' }
+                  return pass.confidence + min(useful, 32) * 0.18f - noise * 4f
+              }
+
+              private fun makeBinary(src: Bitmap, threshold: Int): Bitmap {
+                  val w = src.width
+                  val h = src.height
+                  val pixels = IntArray(w * h)
+                  src.getPixels(pixels, 0, w, 0, 0, w, h)
+                  for (i in pixels.indices) {
+                      val p = pixels[i]
+                      val gray = (Color.red(p) * 299 + Color.green(p) * 587 +
+                          Color.blue(p) * 114) / 1000
+                      val value = if (gray >= threshold) 255 else 0
+                      pixels[i] = Color.rgb(value, value, value)
+                  }
+                  return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                      it.setPixels(pixels, 0, w, 0, 0, w, h)
+                  }
+              }
+
+              // ---------------------------------------------------------------- подготовка картинки
+
+              /**
+               * Увеличение мелкого текста, градации серого и инверсия для тёмных тем
+               * (светлый текст на тёмном фоне Tesseract читает плохо).
+               */
+              private fun preprocess(src: Bitmap): Bitmap {
+                  val longest = max(src.width, src.height)
+                  // Умеренное увеличение: 3x/2x на каждом запуске сильно раздувало
+                  // изображение и задерживало обработку без стабильного выигрыша.
+                  var scale = when {
+                      longest < 700 -> 2f
+                      longest < 1300 -> 1.5f
+                      else -> 1f
+                  }
+                  scale = min(scale, 2400f / longest)
+                  if (scale < 1f) scale = 1f
+
+                  var sum = 0L
+                  var count = 0
+                  val stepX = max(1, src.width / 40)
+                  val stepY = max(1, src.height / 40)
+                  var y = 0
+                  while (y < src.height) {
+                      var x = 0
+                      while (x < src.width) {
+                          val p = src.getPixel(x, y)
+                          sum += (Color.red(p) * 299 + Color.green(p) * 587 + Color.blue(p) * 114) / 1000
+                          count++
+                          x += stepX
+                      }
+                      y += stepY
+                  }
+                  val invert = count > 0 && sum / count < 110
+
+                  val matrix = ColorMatrix().apply { setSaturation(0f) }
+                  if (invert) {
+                      matrix.postConcat(
+                          ColorMatrix(
+                              floatArrayOf(
+                                  -1f, 0f, 0f, 0f, 255f,
+                                  0f, -1f, 0f, 0f, 255f,
+                                  0f, 0f, -1f, 0f, 255f,
+                                  0f, 0f, 0f, 1f, 0f
+                              )
+                          )
+                      )
+                  }
+                  val out = Bitmap.createBitmap(
+                      (src.width * scale).toInt().coerceAtLeast(1),
+                      (src.height * scale).toInt().coerceAtLeast(1),
+                      Bitmap.Config.ARGB_8888
+                  )
+                  val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                      isFilterBitmap = true
+                      colorFilter = ColorMatrixColorFilter(matrix)
+                  }
+                  Canvas(out).drawBitmap(src, null, Rect(0, 0, out.width, out.height), paint)
+                  return out
+              }
+
+              /**
+               * Убирает яркую цветную линию, нарисованную поверх текста (маркер, зачёркивание).
+               * Пиксели линии заменяются по соседям сверху и снизу: если с обеих сторон был текст,
+               * штрих достраивается, иначе подставляется фон. Возвращает null, если линии не нашли.
+               */
+              private fun removeOverlay(src: Bitmap): Bitmap? {
+                  val w = src.width
+                  val h = src.height
+                  val px = IntArray(w * h)
+                  src.getPixels(px, 0, w, 0, 0, w, h)
+
+                  // Фон — самый частый цвет.
+                  val hist = IntArray(4096)
+                  for (p in px) hist[colorBin(p)]++
+                  var bgBin = 0
+                  for (i in hist.indices) {
+                      if (hist[i] > hist[bgBin]) bgBin = i
+                  }
+                  var sumR = 0L
+                  var sumG = 0L
+                  var sumB = 0L
+                  var count = 0L
+                  for (p in px) {
+                      if (colorBin(p) == bgBin) {
+                          sumR += (p shr 16) and 0xFF
+                          sumG += (p shr 8) and 0xFF
+                          sumB += p and 0xFF
+                          count++
+                      }
+                  }
+                  val bgR = (sumR / count).toInt()
+                  val bgG = (sumG / count).toInt()
+                  val bgB = (sumB / count).toInt()
+                  val bgColor = Color.rgb(bgR, bgG, bgB)
+
+                  // Маска: насыщенные пиксели, сильно отличающиеся от фона.
+                  val mask = BooleanArray(w * h)
+                  var flagged = 0
+                  for (i in px.indices) {
+                      val p = px[i]
+                      val r = (p shr 16) and 0xFF
+                      val g = (p shr 8) and 0xFF
+                      val b = p and 0xFF
+                      val saturation = max(r, max(g, b)) - min(r, min(g, b))
+                      val distance = abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
+                      if (saturation > 90 && distance > 150) {
+                          mask[i] = true
+                          flagged++
+                      }
+                  }
+                  if (flagged < w * h / 300) return null
+
+                  // Расширяем маску, чтобы захватить сглаженные края линии.
+                  val m = dilate(mask, w, h, 3)
+
+                  fun isInk(p: Int): Boolean =
+                      abs(((p shr 16) and 0xFF) - bgR) +
+                          abs(((p shr 8) and 0xFF) - bgG) +
+                          abs((p and 0xFF) - bgB) > 120
+
+                  val out = px.copyOf()
+                  for (x in 0 until w) {
+                      var y = 0
+                      while (y < h) {
+                          if (!m[y * w + x]) {
+                              y++
+                              continue
+                          }
+                          var y1 = y
+                          while (y1 + 1 < h && m[(y1 + 1) * w + x]) y1++
+                          val above = if (y > 0) px[(y - 1) * w + x] else bgColor
+                          val below = if (y1 < h - 1) px[(y1 + 1) * w + x] else bgColor
+                          val fill = if (isInk(above) && isInk(below)) above else bgColor
+                          for (k in y..y1) out[k * w + x] = fill
+                          y = y1 + 1
+                      }
+                  }
+
+                  val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                  result.setPixels(out, 0, w, 0, 0, w, h)
+                  return result
+              }
+
+              /**
+               * Консервативное удаление длинных горизонтальных/вертикальных линий,
+               * включая чёрные и серые. Короткие фрагменты не удаляются: это снижает
+               * риск повреждения букв. Произвольные каракули без цветового отличия
+               * нельзя надёжно отделить от рукописных/печатных символов одним фильтром.
+               */
+              private fun removeStraightLines(src: Bitmap): Bitmap? {
+                  val w = src.width
+                  val h = src.height
+                  if (w < 24 || h < 16) return null
+                  val pixels = IntArray(w * h)
+                  src.getPixels(pixels, 0, w, 0, 0, w, h)
+
+                  // Оцениваем фон по редкой сетке, чтобы не сортировать весь кадр.
+                  val samples = IntArray( min(4096, max(1, (w / 8) * (h / 8))) )
+                  var n = 0
+                  var sy = 0
+                  while (sy < h && n < samples.size) {
+                      var sx = 0
+                      while (sx < w && n < samples.size) {
+                          val p = pixels[sy * w + sx]
+                          samples[n++] = (Color.red(p) * 299 + Color.green(p) * 587 + Color.blue(p) * 114) / 1000
+                          sx += max(1, w / 32)
+                      }
+                      sy += max(1, h / 32)
+                  }
+                  if (n == 0) return null
+                  samples.sort(0, n)
+                  val bg = samples[n / 2]
+                  val threshold = 58
+                  val mask = BooleanArray(w * h)
+                  val minHRun = max(18, (w * 0.22f).toInt())
+                  val minVRun = max(18, (h * 0.22f).toInt())
+                  var marked = 0
+
+                  fun lum(p: Int): Int =
+                      (Color.red(p) * 299 + Color.green(p) * 587 + Color.blue(p) * 114) / 1000
+
+                  // Длинные горизонтальные последовательности, заметно отличающиеся от фона.
+                  for (y in 0 until h) {
+                      var x = 0
+                      while (x < w) {
+                          if (abs(lum(pixels[y * w + x]) - bg) < threshold) { x++; continue }
+                          val begin = x
+                          while (x < w && abs(lum(pixels[y * w + x]) - bg) >= threshold) x++
+                          if (x - begin >= minHRun) {
+                              for (xx in begin until x) { mask[y * w + xx] = true; marked++ }
+                          }
+                      }
+                  }
+                  // Длинные вертикальные последовательности.
+                  for (x in 0 until w) {
+                      var y = 0
+                      while (y < h) {
+                          if (abs(lum(pixels[y * w + x]) - bg) < threshold) { y++; continue }
+                          val begin = y
+                          while (y < h && abs(lum(pixels[y * w + x]) - bg) >= threshold) y++
+                          if (y - begin >= minVRun) {
+                              for (yy in begin until y) {
+                                  if (!mask[yy * w + x]) { mask[yy * w + x] = true; marked++ }
+                              }
+                          }
+                      }
+                  }
+                  if (marked < max(12, w * h / 5000) || marked > w * h / 5) return null
+
+                  val out = pixels.copyOf()
+                  for (y in 0 until h) {
+                      for (x in 0 until w) {
+                          val i = y * w + x
+                          if (!mask[i]) continue
+                          val a = if (y > 0) pixels[(y - 1) * w + x] else pixels[i]
+                          val b = if (y + 1 < h) pixels[(y + 1) * w + x] else pixels[i]
+                          val c = if (x > 0) pixels[y * w + x - 1] else pixels[i]
+                          val d = if (x + 1 < w) pixels[y * w + x + 1] else pixels[i]
+                          // Локальная интерполяция сохраняет вертикальные/горизонтальные
+                          // продолжения букв лучше, чем заливка одним цветом.
+                          fun colorDistance(p1: Int, p2: Int): Int =
+                              abs(Color.red(p1) - Color.red(p2)) +
+                                  abs(Color.green(p1) - Color.green(p2)) +
+                                  abs(Color.blue(p1) - Color.blue(p2))
+                          // Интерполируем по паре соседей с наиболее похожими цветами.
+                          // Это меньше размывает границы, чем выбор по яркости.
+                          out[i] = if (colorDistance(a, b) <= colorDistance(c, d)) {
+                              Color.rgb((Color.red(a) + Color.red(b)) / 2, (Color.green(a) + Color.green(b)) / 2, (Color.blue(a) + Color.blue(b)) / 2)
+                          } else {
+                              Color.rgb((Color.red(c) + Color.red(d)) / 2, (Color.green(c) + Color.green(d)) / 2, (Color.blue(c) + Color.blue(d)) / 2)
+                          }
+                      }
+                  }
+                  return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                      it.setPixels(out, 0, w, 0, 0, w, h)
+                  }
+              }
+
+              private fun colorBin(p: Int): Int =
+                  (((p shr 20) and 0xF) shl 8) or (((p shr 12) and 0xF) shl 4) or ((p shr 4) and 0xF)
+
+              private fun dilate(mask: BooleanArray, w: Int, h: Int, r: Int): BooleanArray {
+                  val tmp = BooleanArray(w * h)
+                  for (y in 0 until h) {
+                      val row = y * w
+                      for (x in 0 until w) {
+                          if (mask[row + x]) {
+                              for (k in max(0, x - r)..min(w - 1, x + r)) tmp[row + k] = true
+                          }
+                      }
+                  }
+                  val out = BooleanArray(w * h)
+                  for (x in 0 until w) {
+                      for (y in 0 until h) {
+                          if (tmp[y * w + x]) {
+                              for (k in max(0, y - r)..min(h - 1, y + r)) out[k * w + x] = true
+                          }
+                      }
+                  }
+                  return out
+              }
+
+              private companion object {
+                  val LANGS = listOf("rus", "eng")
+
+                  // Режимы разбора страницы Tesseract: 3 = авто, 7 = одна строка.
+                  const val PSM_AUTO = 3
+                  const val PSM_SINGLE_BLOCK = 6
+                  const val PSM_SINGLE_LINE = 7
+                  const val PSM_SPARSE = 11
+
+                  // Баланс скорости и точности: быстрый выход при хорошем результате.
+                  const val FAST_ACCEPT_CONFIDENCE = 76
+                  const val SECOND_PASS_ACCEPT_CONFIDENCE = 58
+              }
+          }
+          __OCR_PROJECT_EOF__
+          mkdir -p app/src/main/java/com/example/ocroverlay
+          cat > app/src/main/java/com/example/ocroverlay/OverlayService.kt <<'__OCR_PROJECT_EOF__'
+          package com.example.ocroverlay
+
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.ClipData
+          import android.content.ClipboardManager
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.content.res.Configuration
+          import android.graphics.Bitmap
+          import android.graphics.Color
+          import android.graphics.PixelFormat
+          import android.graphics.drawable.GradientDrawable
+          import android.hardware.display.DisplayManager
+          import android.hardware.display.VirtualDisplay
+          import android.media.Image
+          import android.media.ImageReader
+          import android.media.projection.MediaProjection
+          import android.media.projection.MediaProjectionManager
+          import android.os.Build
+          import android.os.Handler
+          import android.os.HandlerThread
+          import android.os.IBinder
+          import android.os.Looper
+          import android.util.DisplayMetrics
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.ViewGroup
+          import android.view.WindowManager
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.core.app.NotificationCompat
+          import androidx.core.app.ServiceCompat
+          import kotlin.math.abs
+
+          /**
+           * Держит плавающую кнопку, снимок экрана (MediaProjection) и показ результата.
+           * Работает как foreground-сервис, поэтому кнопка видна поверх любых приложений.
+           */
+          class OverlayService : Service() {
+
+              companion object {
+                  const val ACTION_START = "com.example.ocroverlay.START"
+                  const val ACTION_STOP = "com.example.ocroverlay.STOP"
+                  const val EXTRA_RESULT_CODE = "result_code"
+                  const val EXTRA_RESULT_DATA = "result_data"
+                  private const val CHANNEL_ID = "ocr_overlay"
+                  private const val NOTIFICATION_ID = 1
+              }
+
+              private lateinit var windowManager: WindowManager
+              private val mainHandler = Handler(Looper.getMainLooper())
+              private lateinit var captureThread: HandlerThread
+              private lateinit var captureHandler: Handler
+              private lateinit var ocr: OcrEngine
+
+              private var projection: MediaProjection? = null
+              private var projectionCallback: MediaProjection.Callback? = null
+              private var virtualDisplay: VirtualDisplay? = null
+              private var imageReader: ImageReader? = null
+              private var screenW = 0
+              private var screenH = 0
+              private var screenDpi = 0
+
+              // Эти два поля трогаем только из потока captureHandler.
+              private var latestImage: Image? = null
+              private var pendingCapture: ((Bitmap?) -> Unit)? = null
+
+              private var bubble: BubbleView? = null
+              private var bubbleParams: WindowManager.LayoutParams? = null
+              private var selection: SelectionView? = null
+              private var resultPanel: View? = null
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onCreate() {
+                  super.onCreate()
+                  windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+                  captureThread = HandlerThread("ocr-capture").also { it.start() }
+                  captureHandler = Handler(captureThread.looper)
+                  ocr = OcrEngine(applicationContext)
+                  getSystemService(NotificationManager::class.java).createNotificationChannel(
+                      NotificationChannel(CHANNEL_ID, "OCR", NotificationManager.IMPORTANCE_LOW)
+                  )
+              }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  when (intent?.action) {
+                      ACTION_STOP -> {
+                          stopSelf()
+                      }
+                      ACTION_START -> {
+                          startAsForeground()
+                          if (projection != null) return START_NOT_STICKY
+                          val code = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+                          val data = if (Build.VERSION.SDK_INT >= 33) {
+                              intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+                          } else {
+                              @Suppress("DEPRECATION")
+                              intent.getParcelableExtra(EXTRA_RESULT_DATA)
+                          }
+                          if (data == null) {
+                              stopSelf()
+                          } else {
+                              startProjection(code, data)
+                              showBubble()
+                          }
+                      }
+                  }
+                  return START_NOT_STICKY
+              }
+
+              private fun startAsForeground() {
+                  val stopIntent = PendingIntent.getService(
+                      this, 0,
+                      Intent(this, OverlayService::class.java).setAction(ACTION_STOP),
+                      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                  )
+                  val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+                      .setSmallIcon(R.drawable.ic_stat)
+                      .setContentTitle("OCR работает")
+                      .setContentText("Нажмите на плавающую кнопку, чтобы распознать текст")
+                      .setOngoing(true)
+                      .addAction(0, "Остановить", stopIntent)
+                      .build()
+                  val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
+                  ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+              }
+
+              // ---------------------------------------------------------------- захват экрана
+
+              @Suppress("DEPRECATION")
+              private fun updateMetrics() {
+                  val dm = DisplayMetrics()
+                  windowManager.defaultDisplay.getRealMetrics(dm)
+                  screenW = dm.widthPixels
+                  screenH = dm.heightPixels
+                  screenDpi = dm.densityDpi
+              }
+
+              private fun startProjection(code: Int, data: Intent) {
+                  val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                  val p = manager.getMediaProjection(code, data)
+                  projection = p
+                  // Android 14+: callback нужно зарегистрировать до createVirtualDisplay.
+                  val callback = object : MediaProjection.Callback() {
+                      override fun onStop() {
+                          mainHandler.post { stopSelf() }
+                      }
+                  }
+                  projectionCallback = callback
+                  p.registerCallback(callback, mainHandler)
+
+                  updateMetrics()
+                  val reader = newReader()
+                  imageReader = reader
+                  // Android 14+: VirtualDisplay можно создать один раз на токен, поэтому держим его
+                  // всё время работы сервиса и просто запоминаем последний кадр.
+                  virtualDisplay = p.createVirtualDisplay(
+                      "ocr-capture", screenW, screenH, screenDpi,
+                      DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                      reader.surface, null, null
+                  )
+              }
+
+              private fun newReader(): ImageReader {
+                  val reader = ImageReader.newInstance(screenW, screenH, PixelFormat.RGBA_8888, 3)
+                  reader.setOnImageAvailableListener({ onFrame(it) }, captureHandler)
+                  return reader
+              }
+
+              /** Поток captureHandler: запоминаем свежий кадр и отдаём его, если кто-то ждёт. */
+              private fun onFrame(reader: ImageReader) {
+                  val image = try {
+                      reader.acquireLatestImage()
+                  } catch (e: Exception) {
+                      null
+                  } ?: return
+                  latestImage?.close()
+                  latestImage = image
+                  val callback = pendingCapture
+                  if (callback != null) {
+                      pendingCapture = null
+                      val bitmap = latestBitmap()
+                      mainHandler.post { callback(bitmap) }
+                  }
+              }
+
+              private fun latestBitmap(): Bitmap? {
+                  val image = latestImage ?: return null
+                  return try {
+                      val plane = image.planes[0]
+                      val pixelStride = plane.pixelStride
+                      val rowPadding = plane.rowStride - pixelStride * image.width
+                      val padded = Bitmap.createBitmap(
+                          image.width + rowPadding / pixelStride, image.height, Bitmap.Config.ARGB_8888
+                      )
+                      plane.buffer.rewind()
+                      padded.copyPixelsFromBuffer(plane.buffer)
+                      if (rowPadding == 0) {
+                          padded
+                      } else {
+                          Bitmap.createBitmap(padded, 0, 0, image.width, image.height).also { padded.recycle() }
+                      }
+                  } catch (e: Exception) {
+                      null
+                  }
+              }
+
+              /** Главный поток. Прячет кнопку, ждёт перерисовку и отдаёт свежий снимок. */
+              private fun captureScreen(callback: (Bitmap?) -> Unit) {
+                  bubble?.visibility = View.INVISIBLE
+                  mainHandler.postDelayed({
+                      captureHandler.post { pendingCapture = callback }
+                      // Запасной вариант: новый кадр не пришёл — берём последний.
+                      mainHandler.postDelayed({
+                          captureHandler.post {
+                              if (pendingCapture === callback) {
+                                  pendingCapture = null
+                                  val bitmap = latestBitmap()
+                                  mainHandler.post { callback(bitmap) }
+                              }
+                          }
+                      }, 700)
+                  }, 150)
+              }
+
+              // ---------------------------------------------------------------- окна поверх приложений
+
+              private fun showBubble() {
+                  val size = dp(52)
+                  val params = WindowManager.LayoutParams(
+                      size, size,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                      PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.TOP or Gravity.START
+                      x = dp(12)
+                      y = screenH / 3
+                  }
+                  val view = BubbleView(this)
+
+                  var downX = 0f
+                  var downY = 0f
+                  var startX = 0
+                  var startY = 0
+                  var moved = false
+                  view.setOnTouchListener { v, e ->
+                      when (e.actionMasked) {
+                          MotionEvent.ACTION_DOWN -> {
+                              downX = e.rawX
+                              downY = e.rawY
+                              startX = params.x
+                              startY = params.y
+                              moved = false
+                          }
+                          MotionEvent.ACTION_MOVE -> {
+                              val dx = e.rawX - downX
+                              val dy = e.rawY - downY
+                              if (!moved && (abs(dx) > dp(6) || abs(dy) > dp(6))) moved = true
+                              if (moved) {
+                                  params.x = (startX + dx).toInt()
+                                  params.y = (startY + dy).toInt()
+                                  windowManager.updateViewLayout(v, params)
+                              }
+                          }
+                          MotionEvent.ACTION_UP -> {
+                              if (!moved) onBubbleTapped()
+                          }
+                      }
+                      true
+                  }
+
+                  windowManager.addView(view, params)
+                  bubble = view
+                  bubbleParams = params
+              }
+
+              private fun onBubbleTapped() {
+                  if (selection != null) return
+                  closeResult()
+                  captureScreen { bitmap ->
+                      if (bitmap == null) {
+                          bubble?.visibility = View.VISIBLE
+                          Toast.makeText(this, "Не удалось сделать снимок экрана", Toast.LENGTH_SHORT).show()
+                      } else {
+                          showSelection(bitmap)
+                      }
+                  }
+              }
+
+              private fun showSelection(screenshot: Bitmap) {
+                  val view = SelectionView(this, screenshot) { crop ->
+                      removeSelection()
+                      if (crop == null) {
+                          bubble?.visibility = View.VISIBLE
+                      } else {
+                          runOcr(crop)
+                      }
+                  }
+                  val params = WindowManager.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT,
+                      ViewGroup.LayoutParams.MATCH_PARENT,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      params.layoutInDisplayCutoutMode =
+                          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                  }
+                  windowManager.addView(view, params)
+                  selection = view
+              }
+
+              private fun removeSelection() {
+                  selection?.let {
+                      try {
+                          windowManager.removeView(it)
+                      } catch (e: Exception) {
+                          // уже убрано
+                      }
+                  }
+                  selection = null
+              }
+
+              private fun runOcr(bitmap: Bitmap) {
+                  bubble?.visibility = View.VISIBLE
+                  showResult("Распознаю…", false)
+                  ocr.recognize(bitmap) { text, error ->
+                      when {
+                          error != null -> showResult("Ошибка: $error", false)
+                          text.isNullOrBlank() -> showResult("Текст не найден", false)
+                          else -> {
+                              val clean = text.trim()
+                              copyToClipboard(clean)
+                              showResult(clean, true)
+                          }
+                      }
+                  }
+              }
+
+              private fun showResult(text: String, canCopy: Boolean) {
+                  closeResult()
+                  val panel = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(16), dp(12), dp(16), dp(8))
+                      background = GradientDrawable().apply {
+                          setColor(0xF2212121.toInt())
+                          cornerRadius = dp(16).toFloat()
+                      }
+                  }
+                  val body = TextView(this).apply {
+                      this.text = text
+                      setTextColor(Color.WHITE)
+                      textSize = 16f
+                  }
+                  val scroll = MaxHeightScrollView(this, screenH * 2 / 5).apply { addView(body) }
+                  panel.addView(
+                      scroll,
+                      LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                  )
+
+                  val buttons = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.END
+                  }
+                  if (canCopy) {
+                      buttons.addView(Button(this).apply {
+                          this.text = "Копировать"
+                          isAllCaps = false
+                          setOnClickListener { copyToClipboard(text) }
+                      })
+                  }
+                  buttons.addView(Button(this).apply {
+                      this.text = "Закрыть"
+                      isAllCaps = false
+                      setOnClickListener { closeResult() }
+                  })
+                  panel.addView(
+                      buttons,
+                      LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                  )
+
+                  val params = WindowManager.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT,
+                      ViewGroup.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                      PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.BOTTOM
+                      horizontalMargin = 0.03f
+                      y = dp(24)
+                  }
+                  windowManager.addView(panel, params)
+                  resultPanel = panel
+              }
+
+              private fun closeResult() {
+                  resultPanel?.let {
+                      try {
+                          windowManager.removeView(it)
+                      } catch (e: Exception) {
+                          // уже убрано
+                      }
+                  }
+                  resultPanel = null
+              }
+
+              private fun copyToClipboard(text: String) {
+                  val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                  clipboard.setPrimaryClip(ClipData.newPlainText("OCR", text))
+                  if (Build.VERSION.SDK_INT < 33) {
+                      Toast.makeText(this, "Скопировано", Toast.LENGTH_SHORT).show()
+                  }
+              }
+
+              // ---------------------------------------------------------------- поворот экрана и выход
+
+              override fun onConfigurationChanged(newConfig: Configuration) {
+                  super.onConfigurationChanged(newConfig)
+                  val display = virtualDisplay ?: return
+                  updateMetrics()
+                  removeSelection()
+                  closeResult()
+                  bubble?.visibility = View.VISIBLE
+                  bubbleParams?.let { p ->
+                      p.x = p.x.coerceIn(0, (screenW - dp(52)).coerceAtLeast(0))
+                      p.y = p.y.coerceIn(0, (screenH - dp(52)).coerceAtLeast(0))
+                      bubble?.let { windowManager.updateViewLayout(it, p) }
+                  }
+                  val w = screenW
+                  val h = screenH
+                  val dpi = screenDpi
+                  captureHandler.post {
+                      latestImage?.close()
+                      latestImage = null
+                      val old = imageReader
+                      val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
+                      reader.setOnImageAvailableListener({ onFrame(it) }, captureHandler)
+                      display.resize(w, h, dpi)
+                      display.surface = reader.surface
+                      imageReader = reader
+                      old?.close()
+                  }
+              }
+
+              override fun onDestroy() {
+                  removeSelection()
+                  closeResult()
+                  bubble?.let {
+                      try {
+                          windowManager.removeView(it)
+                      } catch (e: Exception) {
+                          // уже убрано
+                      }
+                  }
+                  bubble = null
+
+                  virtualDisplay?.release()
+                  virtualDisplay = null
+                  projectionCallback?.let { projection?.unregisterCallback(it) }
+                  projection?.stop()
+                  projection = null
+
+                  captureHandler.post {
+                      latestImage?.close()
+                      latestImage = null
+                      pendingCapture = null
+                      imageReader?.close()
+                      imageReader = null
+                  }
+                  captureThread.quitSafely()
+                  ocr.shutdown()
+                  super.onDestroy()
+              }
+          }
+          __OCR_PROJECT_EOF__
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ocr-overlay-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
